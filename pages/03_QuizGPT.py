@@ -1,4 +1,6 @@
+import hashlib
 import json
+import re
 from langchain_community.document_loaders import UnstructuredFileLoader
 from langchain.text_splitter import CharacterTextSplitter
 from langchain_openai import ChatOpenAI
@@ -6,15 +8,15 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain.callbacks import StreamingStdOutCallbackHandler
 import streamlit as st
 from langchain_community.retrievers import WikipediaRetriever
-from langchain.schema import BaseOutputParser, output_parser
+from langchain.schema import BaseOutputParser
 from pydantic.v1 import BaseModel, Field
 from langchain_core.tools import Tool
 
 
 class JsonOutputParser(BaseOutputParser):
     def parse(self, text):
-        text = text.replace("```", "").replace("json", "")
-        return json.loads(text)
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text.strip(), re.DOTALL | re.IGNORECASE)
+        return json.loads(fenced[1] if fenced else text)
 
 
 output_parser = JsonOutputParser()
@@ -218,10 +220,18 @@ def split_file(file):
     return docs
 
 
-@st.cache_data(show_spinner="Making quiz...")
-def run_quiz_chain(_docs, topic):
-    chain = {"context": questions_chain} | formatting_chain | output_parser
-    return chain.invoke(_docs)
+def run_quiz_chain(docs, source):
+    digest = hashlib.sha256(format_docs(docs).encode("utf-8")).hexdigest()
+    key = (source, digest)
+    cached = st.session_state.get("quizgpt_current_quiz")
+    if cached is not None and cached[0] == key:
+        return cached[1]
+
+    with st.spinner("Making quiz..."):
+        chain = {"context": questions_chain} | formatting_chain | output_parser
+        quiz = chain.invoke(docs)
+    st.session_state["quizgpt_current_quiz"] = (key, quiz)
+    return quiz
 
 
 @st.cache_data(show_spinner="Searching Wikipedia...")
@@ -269,7 +279,7 @@ if not docs:
     """
     )
 else:
-    response = run_quiz_chain(docs, topic if topic else file.name)
+    response = run_quiz_chain(docs, (choice, topic if topic else file.name))
     with st.form("questions_form"):
         st.write(response)
         question_index = 0
